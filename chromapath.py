@@ -692,6 +692,8 @@ class Game:
         self.goal_pos: List[int] = [self.grid_size - 1, self.grid_size - 1]  # Goal at bottom-right
         self.game_over: bool = False
         self.win: bool = False
+        self.paused: bool = False
+        self._paused_at: float = 0.0
         self.message: str = f"Level {self.level}"
         self.message_timer: int = MESSAGE_DISPLAY_FRAMES
         self.score: int = 0
@@ -1414,8 +1416,27 @@ class Game:
         elif "red" in msg.lower():
             self.sound_manager.play_sound('lose')
     
+    def toggle_pause(self) -> None:
+        """Pause or resume the run without burning the timer."""
+        if self.game_over:
+            return
+        now = pygame.time.get_ticks() / 1000.0
+        if self.paused:
+            # Shift start time forward so paused duration is not counted
+            self.start_time += now - self._paused_at
+            self.paused = False
+            self.message = ""
+            self.message_timer = 0
+        else:
+            self._paused_at = now
+            self.paused = True
+
     def update(self) -> None:
         """Update game state (particles, effects, timers, time limit)."""
+        # Freeze gameplay and timers while paused
+        if self.paused:
+            return
+
         # Update time remaining if game is not over
         if not self.game_over and not self.win:
             current_time = pygame.time.get_ticks() / 1000.0
@@ -1912,6 +1933,8 @@ def _draw_ui(surface: pygame.Surface, game: Game, grid_height: int, screen_width
     surface.blit(controls_text, (controls_x, instructions_y + 18))
     controls_text2 = guidelines_font.render("R: reset", True, UI_TEXT_PRIMARY)
     surface.blit(controls_text2, (controls_x, instructions_y + 34))
+    controls_text3 = guidelines_font.render("P/Space: pause", True, UI_TEXT_PRIMARY)
+    surface.blit(controls_text3, (controls_x, instructions_y + 50))
     
     # OBJECTIVE section
     objective_x = controls_x + section_width
@@ -1996,6 +2019,20 @@ def _draw_ui(surface: pygame.Surface, game: Game, grid_height: int, screen_width
         )
         surface.blit(restart_text, restart_rect)
 
+    # Pause overlay across the playfield
+    if game.paused:
+        overlay = pygame.Surface((window_width, FIXED_WINDOW_HEIGHT), pygame.SRCALPHA)
+        overlay.fill((20, 24, 32, 140))
+        surface.blit(overlay, (0, 0))
+        pause_font = pygame.font.SysFont(FONT_NAME, 36, bold=True)
+        pause_label = pause_font.render("PAUSED", True, WHITE)
+        pause_rect = pause_label.get_rect(center=(window_width // 2, FIXED_WINDOW_HEIGHT // 2 - 12))
+        surface.blit(pause_label, pause_rect)
+        hint_font = pygame.font.SysFont(FONT_NAME, FONT_SIZE_MEDIUM)
+        hint = hint_font.render("Press P or Space to resume", True, UI_BORDER)
+        hint_rect = hint.get_rect(center=(window_width // 2, FIXED_WINDOW_HEIGHT // 2 + 24))
+        surface.blit(hint, hint_rect)
+
 
 # ============================================================================
 # MAIN FUNCTION
@@ -2046,7 +2083,9 @@ def main() -> None:
                     grid_area_height = FIXED_WINDOW_HEIGHT
                     game.cell_size = calculate_cell_size(game.grid_size, screen_width, grid_area_height)
                     game.best_score = current_best
-                elif not game.game_over:
+                elif event.key in (pygame.K_p, pygame.K_SPACE):
+                    game.toggle_pause()
+                elif not game.game_over and not game.paused:
                     # Handle movement (arrow keys + WASD)
                     movement_map = {
                         pygame.K_UP: (0, -1),
@@ -2065,7 +2104,7 @@ def main() -> None:
         game.update()
         
         # Handle game over - restart from level 1
-        if game.should_restart and game.message_timer == 0:
+        if not game.paused and game.should_restart and game.message_timer == 0:
             current_best = game.best_score  # Preserve best score
             current_level = 1  # Restart from level 1
             pygame.display.set_caption(f"Chromapath - Level {current_level}")
@@ -2077,7 +2116,7 @@ def main() -> None:
             game.should_restart = False
         
         # Handle level completion
-        if game.win and game.message_timer == 0 and not game.game_over:
+        if not game.paused and game.win and game.message_timer == 0 and not game.game_over:
             current_best = game.best_score  # Preserve best score
             current_level = game.level + 1
             
