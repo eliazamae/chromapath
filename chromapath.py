@@ -144,6 +144,7 @@ MUSIC_VOLUME: float = 0.15
 POKEMON_FETCH_ENABLED: bool = True
 MUSIC_LOOP: int = -1  # Loop indefinitely
 SOUNDS_DIR: str = 'sounds'
+BEST_SCORE_FILE: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'best_score.txt')
 
 # UI Settings
 FONT_SIZE_LARGE: int = 18  # Larger for important messages
@@ -192,6 +193,28 @@ GOAL_HIGHLIGHT: Tuple[int, int, int] = (255, 150, 255)
 
 # Movement Directions
 DIRECTIONS: List[Tuple[int, int]] = [(0, 1), (1, 0), (0, -1), (-1, 0)]
+
+# ============================================================================
+# PERSISTENT HIGH SCORE
+# ============================================================================
+
+def load_best_score() -> int:
+    """Load the saved best score from disk, or 0 if missing/invalid."""
+    try:
+        with open(BEST_SCORE_FILE, 'r', encoding='utf-8') as score_file:
+            return max(0, int(score_file.read().strip()))
+    except (OSError, ValueError):
+        return 0
+
+
+def save_best_score(score: int) -> None:
+    """Persist the best score so it survives app restarts."""
+    try:
+        with open(BEST_SCORE_FILE, 'w', encoding='utf-8') as score_file:
+            score_file.write(str(max(0, int(score))))
+    except OSError:
+        pass
+
 
 # ============================================================================
 # COLOR THEORY & PROCEDURAL ART FUNCTIONS
@@ -698,7 +721,7 @@ class Game:
         self.message_timer: int = MESSAGE_DISPLAY_FRAMES
         self.score: int = 0
         self.moves: int = 0
-        self.best_score: int = 0
+        self.best_score: int = load_best_score()
         self.should_restart: bool = False  # Flag to trigger automatic restart after lose message
         self.obstacle_types.clear()
         self.obstacle_pokemon.clear()
@@ -1367,6 +1390,7 @@ class Game:
         
         if self.score > self.best_score:
             self.best_score = self.score
+            save_best_score(self.best_score)
         
         self.show_message(
             f"Level {self.level} Complete! Score: {self.score}",
