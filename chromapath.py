@@ -1259,19 +1259,17 @@ class Game:
             
         new_x = self.player_pos[0] + dx
         new_y = self.player_pos[1] + dy
+
+        # Soft-block: stay put instead of ending the run on a wall bump
+        if not (0 <= new_x < self.grid_size and 0 <= new_y < self.grid_size):
+            self.show_message("Can't go that way")
+            return False
+
         self.moves += 1
         
         # Check move limit
         if self.moves > self.max_moves:
             self.show_message(f"You Lose! Move limit reached ({self.max_moves} moves)")
-            self.sound_manager.play_sound('lose')
-            self.game_over = True
-            self.should_restart = True
-            return False
-        
-        # Check if move is within bounds
-        if not (0 <= new_x < self.grid_size and 0 <= new_y < self.grid_size):
-            self.show_message("You Lose! Out of bounds")
             self.sound_manager.play_sound('lose')
             self.game_over = True
             self.should_restart = True
@@ -1829,6 +1827,16 @@ def _draw_ui(surface: pygame.Surface, game: Game, grid_height: int, screen_width
     surface.blit(time_label, (time_x, stats_y))
     time_text = medium_font.render(time_str, True, time_color)
     surface.blit(time_text, (time_x, stats_y + 18))
+    # Compact progress bar under the timer
+    bar_width = max(48, stat_section_width - 16)
+    bar_height = 6
+    bar_x = time_x
+    bar_y = stats_y + 42
+    time_ratio = 0.0 if game.time_limit <= 0 else max(0.0, min(1.0, game.time_remaining / game.time_limit))
+    pygame.draw.rect(surface, UI_BORDER, (bar_x, bar_y, bar_width, bar_height), border_radius=3)
+    fill_width = max(0, int(bar_width * time_ratio))
+    if fill_width > 0:
+        pygame.draw.rect(surface, time_color, (bar_x, bar_y, fill_width, bar_height), border_radius=3)
     
     # Moves section - ensure "left" text doesn't overlap
     moves_x = time_x + stat_section_width
@@ -1900,7 +1908,7 @@ def _draw_ui(surface: pygame.Surface, game: Game, grid_height: int, screen_width
     controls_x = instructions_x_start
     controls_label = guidelines_bold_font.render("CONTROLS", True, UI_ACCENT_BLUE)
     surface.blit(controls_label, (controls_x, instructions_y))
-    controls_text = guidelines_font.render("Arrow keys", True, UI_TEXT_PRIMARY)
+    controls_text = guidelines_font.render("Arrows/WASD", True, UI_TEXT_PRIMARY)
     surface.blit(controls_text, (controls_x, instructions_y + 18))
     controls_text2 = guidelines_font.render("R: reset", True, UI_TEXT_PRIMARY)
     surface.blit(controls_text2, (controls_x, instructions_y + 34))
@@ -2039,12 +2047,16 @@ def main() -> None:
                     game.cell_size = calculate_cell_size(game.grid_size, screen_width, grid_area_height)
                     game.best_score = current_best
                 elif not game.game_over:
-                    # Handle movement
+                    # Handle movement (arrow keys + WASD)
                     movement_map = {
                         pygame.K_UP: (0, -1),
                         pygame.K_DOWN: (0, 1),
                         pygame.K_LEFT: (-1, 0),
-                        pygame.K_RIGHT: (1, 0)
+                        pygame.K_RIGHT: (1, 0),
+                        pygame.K_w: (0, -1),
+                        pygame.K_s: (0, 1),
+                        pygame.K_a: (-1, 0),
+                        pygame.K_d: (1, 0),
                     }
                     if event.key in movement_map:
                         game.move_player(*movement_map[event.key])
