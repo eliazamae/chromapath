@@ -1,8 +1,8 @@
 """
 Chromapath - A path-finding puzzle game built with Pygame.
 
-The player must navigate from the top-left corner to the bottom-right corner
-of a grid, avoiding red obstacle tiles. The path taken is painted blue.
+The player paints a path from the top-left corner to the goal flag while
+weaving around blocked tiles under time and move limits.
 """
 
 from typing import List, Tuple, Set, Optional, Dict
@@ -30,21 +30,22 @@ BASE_GRID_SIZE: int = 8
 BASE_CELL_SIZE: int = 55  # Base cell size for reference
 FIXED_WINDOW_WIDTH: int = 600  # Fixed window width (reduced for smaller screens)
 FIXED_WINDOW_HEIGHT: int = 600  # Fixed grid area height (reduced for smaller screens)
-UI_HEIGHT: int = 160  # Increased to fit time/move limits
+UI_HEIGHT: int = 120  # Compact HUD under the playfield
 GRID_GROWTH_PER_LEVEL: int = 2
 
 # Time and Move Limits (Competitive Settings)
-# Tighter time: early levels ~45s, dropping to a hard minimum of 15s
-BASE_TIME_LIMIT_SECONDS: int = 45
-TIME_LIMIT_DECREASE_PER_LEVEL: int = 5
-MIN_TIME_LIMIT_SECONDS: int = 15
-# Move limits are now calculated based on grid size (grid_size * 5) for better scaling
-MOVE_LIMIT_MULTIPLIER: float = 4.5  # Fewer moves allowed
+# Early levels ~50s, easing down to a playable minimum
+BASE_TIME_LIMIT_SECONDS: int = 50
+TIME_LIMIT_DECREASE_PER_LEVEL: int = 4
+MIN_TIME_LIMIT_SECONDS: int = 20
+# Move limits scale with grid size
+MOVE_LIMIT_MULTIPLIER: float = 5.0
 
 # Timing Constants (in frames at 60 FPS)
 FPS: int = 60
-MESSAGE_DISPLAY_FRAMES: int = 60  # 1 second
-VICTORY_EFFECT_FRAMES: int = 60  # 1 second
+MESSAGE_DISPLAY_FRAMES: int = 75  # brief feedback
+LOSE_MESSAGE_FRAMES: int = 150  # give players time to read a loss
+VICTORY_EFFECT_FRAMES: int = 90
 
 # Obstacle Generation
 BASE_OBSTACLE_PERCENTAGE: float = 0.65
@@ -64,8 +65,8 @@ POKEMON_TYPES: Dict[str, Tuple[int, int, int]] = {
     "electric": (255, 215, 90)
 }
 TYPE_LIST: List[str] = list(POKEMON_TYPES.keys())
-ENCOUNTER_CHANCE: float = 0.4  # Higher chance when near obstacles
-ENCOUNTER_TIME_PENALTY: float = 3.5
+ENCOUNTER_CHANCE: float = 0.12  # Light flavor near obstacles, not a run-killer
+ENCOUNTER_TIME_PENALTY: float = 1.5
 ENCOUNTER_SCORE_BONUS: int = 25
 ENCOUNTER_POPUP_FRAMES: int = 90
 COLLECTIBLE_PER_ROWS: int = 5  # 1 collectible per N rows
@@ -156,8 +157,8 @@ UI_LINE_HEIGHT: int = 22  # Adjusted spacing
 UI_TEXT_OFFSET_X: int = 20
 UI_TEXT_OFFSET_Y: int = 12
 UI_INSTRUCTIONS_OFFSET_X: int = 260
-MESSAGE_CENTER_Y_OFFSET: int = 25  # Higher up for visibility
-RESTART_HINT_Y_OFFSET: int = 55
+MESSAGE_CENTER_Y_OFFSET: int = 0  # Messages sit on the playfield
+RESTART_HINT_Y_OFFSET: int = 36
 ICON_SIZE: int = 32
 
 # Colors
@@ -1285,9 +1286,16 @@ class Game:
         new_x = self.player_pos[0] + dx
         new_y = self.player_pos[1] + dy
 
-        # Soft-block: stay put instead of ending the run on a wall bump
+        # Soft-block walls and obstacle tiles — puzzle challenge comes from
+        # pathfinding under time/move limits, not one-frame instant deaths.
         if not (0 <= new_x < self.grid_size and 0 <= new_y < self.grid_size):
             self.show_message("Can't go that way")
+            return False
+        if (new_x, new_y) in self.red_tiles:
+            obstacle_name = self.obstacle_pokemon.get(
+                (new_x, new_y), self.obstacle_types.get((new_x, new_y), "wild")
+            )
+            self.show_message(f"Blocked by {obstacle_name.title()}")
             return False
 
         self.moves += 1
@@ -1295,15 +1303,6 @@ class Game:
         # Check move limit
         if self.moves > self.max_moves:
             self.show_message(f"You Lose! Move limit reached ({self.max_moves} moves)")
-            self.sound_manager.play_sound('lose')
-            self.game_over = True
-            self.should_restart = True
-            return False
-            
-        # Check if player stepped on a red tile
-        if (new_x, new_y) in self.red_tiles:
-            obstacle_name = self.obstacle_pokemon.get((new_x, new_y), self.obstacle_types.get((new_x, new_y), "wild"))
-            self.show_message(f"You Lose! {obstacle_name.title()} blocked you!")
             self.sound_manager.play_sound('lose')
             self.game_over = True
             self.should_restart = True
@@ -1370,7 +1369,7 @@ class Game:
         type_name = self.obstacle_pokemon.get(spot, self.obstacle_types.get(spot, "wild"))
         self.time_limit = max(MIN_TIME_LIMIT_SECONDS, self.time_limit - ENCOUNTER_TIME_PENALTY)
         self.score = max(MIN_SCORE, self.score + ENCOUNTER_SCORE_BONUS)
-        self.encounter_text = f"Wild {type_name.title()} Pokémon appeared! -{int(ENCOUNTER_TIME_PENALTY)}s +{ENCOUNTER_SCORE_BONUS}pts"
+        self.encounter_text = f"Wild {type_name.title()}! -{ENCOUNTER_TIME_PENALTY:.0f}s +{ENCOUNTER_SCORE_BONUS} pts"
         self.encounter_timer = ENCOUNTER_POPUP_FRAMES
         self.sound_manager.play_sound('move')
     
@@ -1378,15 +1377,17 @@ class Game:
         """Handle win condition: calculate score and show victory effects."""
         self.win = True
         
-        # Calculate score
+        # Keep pickups/encounters already earned this level
+        earned_bonus = self.score
         base_score = BASE_SCORE_MULTIPLIER * self.level
         move_penalty = min(self.moves * MOVE_PENALTY_MULTIPLIER, base_score - MIN_SCORE)
-        self.score = max(base_score - move_penalty, MIN_SCORE)
+        level_score = max(base_score - move_penalty, MIN_SCORE)
         
         # Bonus for completing quickly
         optimal_moves = int(self.grid_size * OPTIMAL_MOVES_MULTIPLIER)
         if self.moves <= optimal_moves:
-            self.score = int(self.score * SPEED_BONUS_MULTIPLIER)
+            level_score = int(level_score * SPEED_BONUS_MULTIPLIER)
+        self.score = level_score + earned_bonus
         
         if self.score > self.best_score:
             self.best_score = self.score
@@ -1432,13 +1433,16 @@ class Game:
             is_victory: Whether this is a victory message
         """
         self.message = msg
-        self.message_timer = MESSAGE_DISPLAY_FRAMES
+        is_lose = "lose" in msg.lower()
         if is_victory:
+            self.message_timer = VICTORY_EFFECT_FRAMES
             self.victory_effect = True
             self.effect_timer = VICTORY_EFFECT_FRAMES
             self.sound_manager.play_sound('win')
-        elif "red" in msg.lower():
-            self.sound_manager.play_sound('lose')
+        elif is_lose:
+            self.message_timer = LOSE_MESSAGE_FRAMES
+        else:
+            self.message_timer = MESSAGE_DISPLAY_FRAMES
     
     def toggle_pause(self) -> None:
         """Pause or resume the run without burning the timer."""
@@ -1761,299 +1765,144 @@ def _draw_goal(surface: pygame.Surface, game: Game, offset_x: int, offset_y: int
         pygame.draw.circle(surface, (10, 10, 10), center, radius // 2)
         pygame.draw.circle(surface, (255, 255, 255), center, max(3, radius // 2 - 3))
         pygame.draw.circle(surface, (180, 180, 180), center, max(2, radius // 2 - 6))
-    
-    # Draw goal highlight
-    highlight_rect = goal_rect.inflate(HIGHLIGHT_INFLATE, HIGHLIGHT_INFLATE)
-    pygame.draw.rect(
-        surface,
-        GOAL_HIGHLIGHT,
-        highlight_rect,
-        border_radius=BORDER_RADIUS_SMALL
-    )
+
+    # Soft ring around the goal so the marker stays readable
+    pygame.draw.circle(surface, GOAL_HIGHLIGHT, center, radius + 4, width=2)
+
+
+def _draw_meter(surface: pygame.Surface, x: int, y: int, width: int, height: int,
+                ratio: float, fill_color: Tuple[int, int, int]) -> None:
+    """Draw a compact horizontal meter used by the HUD."""
+    pygame.draw.rect(surface, UI_BORDER, (x, y, width, height), border_radius=3)
+    fill_width = max(0, int(width * max(0.0, min(1.0, ratio))))
+    if fill_width > 0:
+        pygame.draw.rect(surface, fill_color, (x, y, fill_width, height), border_radius=3)
 
 
 def _draw_ui(surface: pygame.Surface, game: Game, grid_height: int, screen_width: int) -> None:
-    """Draw the UI elements (stats, instructions, messages)."""
+    """Draw a single clean HUD under the playfield plus status overlays."""
     window_width = screen_width
-    # Calculate where UI starts (after grid) - fixed at FIXED_WINDOW_HEIGHT for fixed window
-    screen_height = surface.get_height()
-    grid_area_height = FIXED_WINDOW_HEIGHT
-    offset_y = (grid_area_height - grid_height) // 2
     ui_start_y = FIXED_WINDOW_HEIGHT
-    
-    # Draw UI background with gradient effect
+    bold_font = pygame.font.SysFont(FONT_NAME, FONT_SIZE_SMALL, bold=True)
+
+    # Full-width HUD strip
     pygame.draw.rect(surface, UI_BG, (0, ui_start_y, window_width, UI_HEIGHT))
-    
-    # Draw decorative top border with gradient
-    border_height = 3
-    for i in range(border_height):
-        alpha = 255 - (i * 80)
-        border_color = (*UI_BORDER[:2], min(255, alpha))
-        pygame.draw.line(
-            surface,
-            UI_BORDER,
-            (0, ui_start_y + i),
-            (window_width, ui_start_y + i),
-            1
-        )
-    
-    # Create bold font for headers (used in stats and instructions)
-    bold_small_font = pygame.font.SysFont(FONT_NAME, FONT_SIZE_SMALL, bold=True)
-    
-    # Draw game stats with difficulty indicator
-    difficulty = "⭐" * min(5, game.level) + "☆" * max(0, 5 - min(5, game.level))
-    
-    # Format time remaining (MM:SS format, no 's')
-    time_minutes = int(game.time_remaining // 60)
-    time_seconds = int(game.time_remaining % 60)
-    # Enhanced color coding
+    pygame.draw.line(surface, UI_BORDER, (0, ui_start_y), (window_width, ui_start_y), 2)
+
+    pad = 16
+    panel = pygame.Rect(pad, ui_start_y + 10, window_width - pad * 2, UI_HEIGHT - 20)
+    pygame.draw.rect(surface, UI_CARD_BG, panel, border_radius=10)
+    pygame.draw.rect(surface, UI_BORDER, panel, width=1, border_radius=10)
+
+    # Timing / move colors
     if game.time_remaining < 15:
         time_color = UI_ACCENT_RED
     elif game.time_remaining < 30:
         time_color = UI_ACCENT_ORANGE
     else:
         time_color = UI_ACCENT_BLUE
-    time_str = f"{time_minutes:02d}:{time_seconds:02d}"
-    
-    # Format moves remaining
+
     moves_remaining = max(0, game.max_moves - game.moves)
-    # Enhanced color coding
     if moves_remaining < 8:
         moves_color = UI_ACCENT_RED
     elif moves_remaining < 15:
         moves_color = UI_ACCENT_ORANGE
     else:
         moves_color = UI_ACCENT_BLUE
-    
-    # Draw stats in a horizontal card-like container
-    card_x = UI_TEXT_OFFSET_X
-    card_y = ui_start_y + UI_TEXT_OFFSET_Y
-    card_width = window_width - UI_TEXT_OFFSET_X * 2 - 220  # Full width minus instructions card
-    card_height = 110  # Increased height to fit stars and prevent overlap
-    
-    # Card shadow
-    shadow_offset = 2
-    shadow_rect = pygame.Rect(
-        card_x + shadow_offset,
-        card_y + shadow_offset,
-        card_width,
-        card_height
-    )
-    shadow_surface = pygame.Surface((card_width, card_height), pygame.SRCALPHA)
-    pygame.draw.rect(shadow_surface, (*UI_SHADOW, 30), (0, 0, card_width, card_height), border_radius=8)
-    surface.blit(shadow_surface, shadow_rect.topleft)
-    
-    # Card background
-    card_rect = pygame.Rect(card_x, card_y, card_width, card_height)
-    pygame.draw.rect(surface, UI_CARD_BG, card_rect, border_radius=8)
-    pygame.draw.rect(surface, UI_BORDER, card_rect, width=1, border_radius=8)
-    
-    # Stats content with horizontal spacing - evenly distributed with proper padding
-    stats_y = card_y + 12
-    available_width = card_width - 60  # More padding to prevent edge issues
-    num_stats = 5  # LEVEL, TIME, MOVES, SCORE, BEST
-    stat_section_width = available_width // num_stats
-    stat_x_start = card_x + 30
-    
-    # Level section
-    level_x = stat_x_start
-    level_header = small_font.render("LEVEL", True, UI_TEXT_SECONDARY)
-    surface.blit(level_header, (level_x, stats_y))
-    level_value = bold_small_font.render(f"{game.level}/{MAX_LEVEL}", True, UI_ACCENT_BLUE)
-    surface.blit(level_value, (level_x, stats_y + 18))
-    # Difficulty stars below level value
-    difficulty = "⭐" * min(5, game.level) + "☆" * max(0, 5 - min(5, game.level))
-    diff_text = small_font.render(difficulty, True, GOLD)
-    surface.blit(diff_text, (level_x, stats_y + 36))
-    
-    # Time remaining section
-    time_x = level_x + stat_section_width
-    time_label = small_font.render("TIME", True, UI_TEXT_SECONDARY)
-    surface.blit(time_label, (time_x, stats_y))
-    time_text = medium_font.render(time_str, True, time_color)
-    surface.blit(time_text, (time_x, stats_y + 18))
-    # Compact progress bar under the timer
-    bar_width = max(48, stat_section_width - 16)
-    bar_height = 6
-    bar_x = time_x
-    bar_y = stats_y + 42
-    time_ratio = 0.0 if game.time_limit <= 0 else max(0.0, min(1.0, game.time_remaining / game.time_limit))
-    pygame.draw.rect(surface, UI_BORDER, (bar_x, bar_y, bar_width, bar_height), border_radius=3)
-    fill_width = max(0, int(bar_width * time_ratio))
-    if fill_width > 0:
-        pygame.draw.rect(surface, time_color, (bar_x, bar_y, fill_width, bar_height), border_radius=3)
-    
-    # Moves section - ensure "left" text doesn't overlap
-    moves_x = time_x + stat_section_width
-    moves_label = small_font.render("MOVES", True, UI_TEXT_SECONDARY)
-    surface.blit(moves_label, (moves_x, stats_y))
-    moves_text = medium_font.render(f"{game.moves}/{game.max_moves}", True, moves_color)
-    surface.blit(moves_text, (moves_x, stats_y + 18))
-    moves_remaining_text = small_font.render(f"{moves_remaining} left", True, moves_color)
-    surface.blit(moves_remaining_text, (moves_x, stats_y + 36))
-    
-    # Score section - positioned to avoid overlap with "left" text
-    score_x = moves_x + stat_section_width
-    score_label = small_font.render("SCORE", True, UI_TEXT_SECONDARY)
-    surface.blit(score_label, (score_x, stats_y))
-    score_text = medium_font.render(str(game.score), True, UI_ACCENT_BLUE)
-    surface.blit(score_text, (score_x, stats_y + 18))
-    
-    # Best Score section
-    best_x = score_x + stat_section_width
-    best_label = small_font.render("BEST", True, UI_TEXT_SECONDARY)
-    surface.blit(best_label, (best_x, stats_y))
+
+    time_minutes = int(game.time_remaining // 60)
+    time_seconds = int(game.time_remaining % 60)
+    time_str = f"{time_minutes:02d}:{time_seconds:02d}"
     best_value = str(game.best_score) if game.best_score > 0 else "--"
-    best_text = medium_font.render(best_value, True, GOLD if game.best_score > 0 else UI_TEXT_SECONDARY)
-    surface.blit(best_text, (best_x, stats_y + 18))
-    
-    # Badges section (Pokémon types collected)
-    badges_x = best_x + stat_section_width
-    badges_label = small_font.render("BADGES", True, UI_TEXT_SECONDARY)
-    surface.blit(badges_label, (badges_x, stats_y))
-    badges_display = ", ".join(sorted(b.title() for b in game.type_badges)) if game.type_badges else "None"
-    badges_text = small_font.render(badges_display[:14] + ("..." if len(badges_display) > 14 else ""), True, UI_TEXT_PRIMARY)
-    surface.blit(badges_text, (badges_x, stats_y + 18))
-    
-    # Draw instructions in a horizontal card on the right
-    instructions_card_x = window_width - 220
-    instructions_card_y = ui_start_y + UI_TEXT_OFFSET_Y
-    instructions_card_width = 200
-    instructions_card_height = 110  # Match stats card height
-    
-    # Card shadow
-    instructions_shadow_rect = pygame.Rect(
-        instructions_card_x + shadow_offset,
-        instructions_card_y + shadow_offset,
-        instructions_card_width,
-        instructions_card_height
-    )
-    instructions_shadow_surface = pygame.Surface((instructions_card_width, instructions_card_height), pygame.SRCALPHA)
-    pygame.draw.rect(instructions_shadow_surface, (*UI_SHADOW, 30), (0, 0, instructions_card_width, instructions_card_height), border_radius=8)
-    surface.blit(instructions_shadow_surface, instructions_shadow_rect.topleft)
-    
-    # Card background
-    instructions_card_rect = pygame.Rect(instructions_card_x, instructions_card_y, instructions_card_width, instructions_card_height)
-    pygame.draw.rect(surface, UI_CARD_BG, instructions_card_rect, border_radius=8)
-    pygame.draw.rect(surface, UI_BORDER, instructions_card_rect, width=1, border_radius=8)
-    
-    # Instructions content - horizontal layout with proper spacing
-    # Use smaller fonts specifically for guidelines
-    guidelines_font_size = 10
-    guidelines_bold_font = pygame.font.SysFont(FONT_NAME, guidelines_font_size, bold=True)
-    guidelines_font = pygame.font.SysFont(FONT_NAME, guidelines_font_size)
-    
-    instructions_y = instructions_card_y + 12
-    instructions_x_start = instructions_card_x + 16
-    available_inst_width = instructions_card_width - 32  # More padding to prevent edge cutoff
-    num_sections = 3  # CONTROLS, OBJECTIVE, LIMITS
-    section_width = available_inst_width // num_sections
-    
-    # CONTROLS section
-    controls_x = instructions_x_start
-    controls_label = guidelines_bold_font.render("CONTROLS", True, UI_ACCENT_BLUE)
-    surface.blit(controls_label, (controls_x, instructions_y))
-    controls_text = guidelines_font.render("Arrows/WASD", True, UI_TEXT_PRIMARY)
-    surface.blit(controls_text, (controls_x, instructions_y + 18))
-    controls_text2 = guidelines_font.render("R: reset", True, UI_TEXT_PRIMARY)
-    surface.blit(controls_text2, (controls_x, instructions_y + 34))
-    controls_text3 = guidelines_font.render("P/Space: pause", True, UI_TEXT_PRIMARY)
-    surface.blit(controls_text3, (controls_x, instructions_y + 50))
-    
-    # OBJECTIVE section
-    objective_x = controls_x + section_width
-    objective_label = guidelines_bold_font.render("OBJECTIVE", True, UI_ACCENT_BLUE)
-    surface.blit(objective_label, (objective_x, instructions_y))
-    objective_text1 = guidelines_font.render("Reach goal", True, UI_TEXT_PRIMARY)
-    surface.blit(objective_text1, (objective_x, instructions_y + 18))
-    objective_text2 = guidelines_font.render("Avoid type tiles", True, UI_TEXT_PRIMARY)
-    surface.blit(objective_text2, (objective_x, instructions_y + 36))
-    
-    # LIMITS section - ensure text doesn't go to edge
-    limits_x = objective_x + section_width
-    limits_label = guidelines_bold_font.render("LIMITS", True, UI_ACCENT_BLUE)
-    surface.blit(limits_label, (limits_x, instructions_y))
-    limits_text1 = guidelines_font.render(f"Time: {int(game.time_limit)}s", True, UI_TEXT_PRIMARY)
-    surface.blit(limits_text1, (limits_x, instructions_y + 18))
-    limits_text2 = guidelines_font.render(f"Moves: {game.max_moves}", True, UI_TEXT_PRIMARY)
-    surface.blit(limits_text2, (limits_x, instructions_y + 36))
-    limits_text3 = guidelines_font.render("Poké Balls: bonus", True, UI_TEXT_PRIMARY)
-    surface.blit(limits_text3, (limits_x, instructions_y + 54))
-    
-    # Draw message if any - enhanced styling
+
+    # Five even columns: Level, Time, Moves, Score, Best
+    col_count = 5
+    col_width = (panel.width - 28) // col_count
+    col_y = panel.y + 12
+    meter_y = col_y + 40
+
+    columns = [
+        ("LEVEL", f"{game.level}/{MAX_LEVEL}", UI_ACCENT_BLUE, None),
+        ("TIME", time_str, time_color, (0.0 if game.time_limit <= 0 else game.time_remaining / game.time_limit, time_color)),
+        ("MOVES", f"{moves_remaining} left", moves_color, (moves_remaining / max(1, game.max_moves), moves_color)),
+        ("SCORE", str(game.score), UI_ACCENT_BLUE, None),
+        ("BEST", best_value, GOLD if game.best_score > 0 else UI_TEXT_SECONDARY, None),
+    ]
+
+    for index, (label, value, value_color, meter) in enumerate(columns):
+        col_x = panel.x + 14 + index * col_width
+        surface.blit(small_font.render(label, True, UI_TEXT_SECONDARY), (col_x, col_y))
+        surface.blit(bold_font.render(value, True, value_color), (col_x, col_y + 18))
+        if meter is not None:
+            ratio, fill = meter
+            _draw_meter(surface, col_x, meter_y, max(54, col_width - 18), 6, ratio, fill)
+
+    # Badge dots + one-line controls/objective
+    hint_y = panel.bottom - 28
+    surface.blit(small_font.render("BADGES", True, UI_TEXT_SECONDARY), (panel.x + 14, hint_y))
+    badge_x = panel.x + 70
+    badge_y = hint_y + 6
+    if game.type_badges:
+        for badge in sorted(game.type_badges):
+            pygame.draw.circle(surface, POKEMON_TYPES.get(badge, UI_ACCENT_BLUE), (badge_x, badge_y), 5)
+            badge_x += 14
+    else:
+        surface.blit(small_font.render("—", True, UI_TEXT_SECONDARY), (badge_x, hint_y))
+
+    hint = "Reach the flag · Arrows/WASD · R reset · P pause"
+    hint_surf = small_font.render(hint, True, UI_TEXT_SECONDARY)
+    surface.blit(hint_surf, hint_surf.get_rect(midright=(panel.right - 14, hint_y + 6)))
+
+    # Status messages sit on the playfield so they never collide with the HUD
     if game.message:
-        # Determine message color and style
-        is_lose = "lose" in game.message.lower() or "you lose" in game.message.lower()
-        is_win = "complete" in game.message.lower() or "win" in game.message.lower()
-        
+        is_lose = "lose" in game.message.lower()
+        is_win = "complete" in game.message.lower() or "congrat" in game.message.lower()
         if is_lose:
-            msg_color = UI_ACCENT_RED
-            msg_bg_color = (255, 240, 240)  # Light red background
-            msg_size = FONT_SIZE_LARGE + 6  # Even larger for lose messages
+            msg_color, msg_bg, msg_size = UI_ACCENT_RED, (255, 240, 240), FONT_SIZE_LARGE + 4
         elif is_win:
-            msg_color = UI_ACCENT_GREEN
-            msg_bg_color = (240, 255, 240)  # Light green background
-            msg_size = FONT_SIZE_LARGE + 2
+            msg_color, msg_bg, msg_size = UI_ACCENT_GREEN, (240, 255, 240), FONT_SIZE_LARGE + 2
         else:
-            msg_color = UI_ACCENT_BLUE
-            msg_bg_color = (240, 245, 255)  # Light blue background
-            msg_size = FONT_SIZE_LARGE
-        
-        # Create message font
+            msg_color, msg_bg, msg_size = UI_ACCENT_BLUE, (240, 245, 255), FONT_SIZE_LARGE
+
         message_font = pygame.font.SysFont(FONT_NAME, msg_size, bold=True)
         text_surface = message_font.render(game.message, True, msg_color)
-        text_rect = text_surface.get_rect(
-            center=(window_width // 2, ui_start_y + MESSAGE_CENTER_Y_OFFSET)
-        )
-        
-        # Draw enhanced background for message
-        if is_lose or is_win:
-            bg_padding = 25
-            bg_rect = text_rect.inflate(bg_padding * 2, bg_padding)
-            
-            # Shadow
-            shadow_rect = bg_rect.move(shadow_offset, shadow_offset)
-            shadow_surface = pygame.Surface((shadow_rect.width, shadow_rect.height), pygame.SRCALPHA)
-            pygame.draw.rect(shadow_surface, (*UI_SHADOW, 40), (0, 0, shadow_rect.width, shadow_rect.height), border_radius=12)
-            surface.blit(shadow_surface, shadow_rect.topleft)
-            
-            # Main background with rounded corners
-            bg_surface = pygame.Surface((bg_rect.width, bg_rect.height), pygame.SRCALPHA)
-            pygame.draw.rect(bg_surface, (*msg_bg_color, 250), (0, 0, bg_rect.width, bg_rect.height), border_radius=12)
-            pygame.draw.rect(bg_surface, (*msg_color, 255), (0, 0, bg_rect.width, bg_rect.height), width=3, border_radius=12)
-            surface.blit(bg_surface, bg_rect.topleft)
-        
+        text_rect = text_surface.get_rect(center=(window_width // 2, FIXED_WINDOW_HEIGHT // 2 + MESSAGE_CENTER_Y_OFFSET))
+        bg_rect = text_rect.inflate(28, 18)
+        shadow = bg_rect.move(2, 2)
+        shadow_surface = pygame.Surface((shadow.width, shadow.height), pygame.SRCALPHA)
+        pygame.draw.rect(shadow_surface, (*UI_SHADOW, 35), (0, 0, shadow.width, shadow.height), border_radius=12)
+        surface.blit(shadow_surface, shadow.topleft)
+        bg_surface = pygame.Surface((bg_rect.width, bg_rect.height), pygame.SRCALPHA)
+        pygame.draw.rect(bg_surface, (*msg_bg, 245), (0, 0, bg_rect.width, bg_rect.height), border_radius=12)
+        pygame.draw.rect(bg_surface, (*msg_color, 255), (0, 0, bg_rect.width, bg_rect.height), width=2, border_radius=12)
+        surface.blit(bg_surface, bg_rect.topleft)
         surface.blit(text_surface, text_rect)
-    
-    # Encounter popup
+
+        if game.game_over and game.win:
+            restart_text = small_font.render("Press R to restart", True, UI_TEXT_SECONDARY)
+            restart_rect = restart_text.get_rect(center=(window_width // 2, text_rect.bottom + RESTART_HINT_Y_OFFSET))
+            surface.blit(restart_text, restart_rect)
+
+    # Encounter toast near the top of the board
     if game.encounter_timer > 0 and game.encounter_text:
         encounter_font = pygame.font.SysFont(FONT_NAME, FONT_SIZE_SMALL, bold=True)
-        encounter_surface = encounter_font.render(game.encounter_text, True, UI_ACCENT_RED)
-        enc_rect = encounter_surface.get_rect(center=(window_width // 2, ui_start_y + UI_HEIGHT - 25))
-        bg_rect = enc_rect.inflate(16, 8)
-        pygame.draw.rect(surface, (255, 245, 235), bg_rect, border_radius=8)
-        pygame.draw.rect(surface, UI_ACCENT_RED, bg_rect, width=2, border_radius=8)
+        encounter_surface = encounter_font.render(game.encounter_text, True, UI_ACCENT_ORANGE)
+        enc_rect = encounter_surface.get_rect(center=(window_width // 2, 28))
+        bg_rect = enc_rect.inflate(18, 10)
+        pygame.draw.rect(surface, (255, 248, 235), bg_rect, border_radius=8)
+        pygame.draw.rect(surface, UI_ACCENT_ORANGE, bg_rect, width=2, border_radius=8)
         surface.blit(encounter_surface, enc_rect)
-    
-    # Draw restart hint if game over and won
-    if game.game_over and game.win:
-        restart_text = small_font.render("Press R to restart", True, GRAY)
-        restart_rect = restart_text.get_rect(
-            center=(window_width // 2, ui_start_y + RESTART_HINT_Y_OFFSET)
-        )
-        surface.blit(restart_text, restart_rect)
 
     # Pause overlay across the playfield
     if game.paused:
         overlay = pygame.Surface((window_width, FIXED_WINDOW_HEIGHT), pygame.SRCALPHA)
-        overlay.fill((20, 24, 32, 140))
+        overlay.fill((20, 24, 32, 150))
         surface.blit(overlay, (0, 0))
         pause_font = pygame.font.SysFont(FONT_NAME, 36, bold=True)
         pause_label = pause_font.render("PAUSED", True, WHITE)
         pause_rect = pause_label.get_rect(center=(window_width // 2, FIXED_WINDOW_HEIGHT // 2 - 12))
         surface.blit(pause_label, pause_rect)
-        hint_font = pygame.font.SysFont(FONT_NAME, FONT_SIZE_MEDIUM)
-        hint = hint_font.render("Press P or Space to resume", True, UI_BORDER)
+        hint = medium_font.render("Press P or Space to resume", True, UI_BORDER)
         hint_rect = hint.get_rect(center=(window_width // 2, FIXED_WINDOW_HEIGHT // 2 + 24))
         surface.blit(hint, hint_rect)
 
